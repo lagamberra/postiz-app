@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   HttpException,
+  Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -26,6 +28,7 @@ import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/us
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
 import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/email-notifications.dto';
 import { TimezoneDto } from '@gitroom/nestjs-libraries/dtos/users/timezone.dto';
+import { OrganizationNameDto } from '@gitroom/nestjs-libraries/dtos/users/organization.name.dto';
 import { HttpForbiddenException } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
@@ -300,11 +303,30 @@ export class UsersController {
       }));
   }
 
+  @Post('/organizations')
+  createOrganization(
+    @GetUserFromRequest() user: User,
+    @Body() body: OrganizationNameDto
+  ) {
+    return this._orgService.createOrganization(user.id, body.name);
+  }
+
+  @Patch('/organizations/:id')
+  renameOrganization(
+    @GetUserFromRequest() user: User,
+    @Param('id') id: string,
+    @Body() body: OrganizationNameDto
+  ) {
+    return this._orgService.renameOrganization(user.id, id, body.name);
+  }
+
   @Post('/change-org')
-  changeOrg(
+  async changeOrg(
+    @GetUserFromRequest() user: User,
     @Body('id') id: string,
     @Res({ passthrough: true }) response: Response
   ) {
+    await this._orgService.getAccessibleOrganization(user.id, id);
     response.cookie('showorg', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
       ...(!process.env.NOT_SECURED

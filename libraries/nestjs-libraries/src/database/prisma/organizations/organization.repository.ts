@@ -14,6 +14,27 @@ export class OrganizationRepository {
     private _user: PrismaRepository<'user'>
   ) {}
 
+  createOrganization(userId: string, name: string) {
+    return this._organization.model.organization.create({
+      data: {
+        name,
+        apiKey: AuthService.fixedEncryption(makeSecureId(20)),
+        users: {
+          create: { userId, role: Role.SUPERADMIN },
+        },
+      },
+      select: { id: true, name: true },
+    });
+  }
+
+  renameOrganization(id: string, name: string) {
+    return this._organization.model.organization.update({
+      where: { id, deletedAt: null },
+      data: { name },
+      select: { id: true, name: true },
+    });
+  }
+
   createMaxUser(id: string, name: string, saasName: string, email: string) {
     return this._organization.model.organization.create({
       select: {

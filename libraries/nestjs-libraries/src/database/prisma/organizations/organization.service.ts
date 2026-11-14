@@ -80,6 +80,29 @@ export class OrganizationService {
     return this._organizationRepository.getOrgsByUserId(userId);
   }
 
+  createOrganization(userId: string, name: string) {
+    return this._organizationRepository.createOrganization(userId, name);
+  }
+
+  async getAccessibleOrganization(userId: string, id: string) {
+    const organizations = await this.getOrgsByUserId(userId);
+    const organization = organizations.find(
+      (org) => org.id === id && !org.users[0]?.disabled
+    );
+    if (!organization) {
+      throw new HttpException('Organization is not available', 403);
+    }
+    return organization;
+  }
+
+  async renameOrganization(userId: string, id: string, name: string) {
+    const organization = await this.getAccessibleOrganization(userId, id);
+    if (!['SUPERADMIN', 'ADMIN'].includes(organization.users[0].role)) {
+      throw new HttpException('Only organization admins can rename it', 403);
+    }
+    return this._organizationRepository.renameOrganization(id, name);
+  }
+
   updateApiKey(orgId: string) {
     return this._organizationRepository.updateApiKey(orgId);
   }
