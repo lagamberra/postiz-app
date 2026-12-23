@@ -163,7 +163,11 @@ export class IntegrationRepository {
     });
   }
 
-  async updateIntegration(id: string, params: Partial<Integration>) {
+  async updateIntegration(
+    id: string,
+    params: Partial<Integration>,
+    useLoginExpiration = false
+  ) {
     if (
       params.picture &&
       (params.picture.indexOf(process.env.CLOUDFLARE_BUCKET_URL!) === -1 ||
@@ -226,7 +230,7 @@ export class IntegrationRepository {
           ? { rootInternalId: fresh.rootInternalId }
           : {}),
         ...(fresh?.refreshToken ? { refreshToken: fresh.refreshToken } : {}),
-        ...(fresh?.tokenExpiration
+        ...(fresh && (fresh.tokenExpiration || useLoginExpiration)
           ? { tokenExpiration: fresh.tokenExpiration }
           : {}),
         disabled: false,
@@ -326,7 +330,7 @@ export class IntegrationRepository {
     provider: string,
     token: string,
     refreshToken = '',
-    expiresIn = 999999999,
+    expiresIn: number | null = 999999999,
     username?: string,
     isBetweenSteps = false,
     refresh?: string,
@@ -342,6 +346,12 @@ export class IntegrationRepository {
           ]),
         }
       : {};
+    const expiration =
+      expiresIn === null
+        ? { tokenExpiration: null }
+        : expiresIn
+        ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+        : {};
     const upsert = await this._integration.model.integration.upsert({
       where: {
         organizationId_internalId: {
@@ -358,9 +368,7 @@ export class IntegrationRepository {
         ...(picture ? { picture } : {}),
         inBetweenSteps: isBetweenSteps,
         refreshToken,
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
+        ...expiration,
         internalId,
         ...postTimes,
         organizationId: org,
@@ -388,9 +396,7 @@ export class IntegrationRepository {
         token,
         // never wipe a stored refresh token with an empty one
         ...(refreshToken ? { refreshToken } : {}),
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
+        ...expiration,
         internalId,
         organizationId: org,
         deletedAt: null,
@@ -420,9 +426,7 @@ export class IntegrationRepository {
           token,
           refreshToken,
           refreshNeeded: false,
-          ...(expiresIn
-            ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-            : {}),
+          ...expiration,
         },
       });
     }

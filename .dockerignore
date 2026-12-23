@@ -23,4 +23,5 @@ dist
 reports
 .env
 .env.*
+docker-compose.yaml
 .aws

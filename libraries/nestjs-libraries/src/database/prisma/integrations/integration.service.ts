@@ -107,7 +107,7 @@ export class IntegrationService {
     provider: string,
     token: string,
     refreshToken = '',
-    expiresIn?: number,
+    expiresIn?: number | null,
     username?: string,
     isBetweenSteps = false,
     refresh?: string,
@@ -439,24 +439,32 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
-    );
+    const getIntegrationInformation = await provider
+      .fetchPageInformation(getIntegration.token, data)
+      .catch((error) => {
+        if (error instanceof NotEnoughScopes) {
+          throw new HttpException(error.message, HttpStatus.BAD_REQUEST);
+        }
+        throw error;
+      });
 
     await this.checkForDeletedOnceAndUpdate(
       org,
       String(getIntegrationInformation.id)
     );
-    await this._integrationRepository.updateIntegration(id, {
-      picture: getIntegrationInformation.picture,
-      internalId: String(getIntegrationInformation.id),
-      organizationId: org,
-      name: getIntegrationInformation.name,
-      inBetweenSteps: false,
-      token: getIntegrationInformation.access_token,
-      profile: getIntegrationInformation.username,
-    });
+    await this._integrationRepository.updateIntegration(
+      id,
+      {
+        picture: getIntegrationInformation.picture,
+        internalId: String(getIntegrationInformation.id),
+        organizationId: org,
+        name: getIntegrationInformation.name,
+        inBetweenSteps: false,
+        token: getIntegrationInformation.access_token,
+        profile: getIntegrationInformation.username,
+      },
+      getIntegrationInformation.useLoginExpiration
+    );
 
     return { success: true };
   }

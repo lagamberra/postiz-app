@@ -1,9 +1,11 @@
 services:
   postiz:
-    image: ghcr.io/ericsorgar/postiz:orgs-v1
+    image: ${POSTIZ_IMAGE:-ghcr.io/ericsoria/postiz:orgs-unified-v1}
     container_name: postiz
     restart: always
     environment:
+      INSTAGRAM_CONFIG_ID: "${INSTAGRAM_CONFIG_ID:-}"
+      INSTAGRAM_FALLBACK_ACCOUNT_IDS: "${INSTAGRAM_FALLBACK_ACCOUNT_IDS:-}"
       # === Required Settings
       MAIN_URL: 'http://localhost:4007'
       FRONTEND_URL: 'http://localhost:4007'

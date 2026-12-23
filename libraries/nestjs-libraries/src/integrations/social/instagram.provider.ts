@@ -1,6 +1,7 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  FetchPageInformationResult,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
@@ -12,6 +13,7 @@ import dayjs from 'dayjs';
 import {
   BadBody,
   Disconnect,
+  NotEnoughScopes,
   SocialAbstract,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
@@ -23,6 +25,15 @@ import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 
+type InstagramAccount = {
+  id: string;
+  username: string;
+  name?: string;
+  profile_picture_url?: string;
+};
+
+const instagramAccountFields = 'id,username,name,profile_picture_url';
+
 @Rules(
   "Instagram should have at least one attachment, if it's a story, it can have only one picture"
 )
@@ -33,7 +44,11 @@ export class InstagramProvider
   identifier = 'instagram';
   name = 'Instagram\n(Facebook Business)';
   isBetweenSteps = true;
-  toolTip = 'Instagram must be business and connected to a Facebook page';
+  get toolTip() {
+    return process.env.INSTAGRAM_CONFIG_ID
+      ? 'Connect a professional Instagram account shared with your Meta app'
+      : 'Instagram must be business and connected to a Facebook page';
+  }
   scopes = [
     'instagram_basic',
     'pages_show_list',
@@ -455,14 +470,19 @@ export class InstagramProvider
     requiredId: string,
     token: string
   ): Promise<Omit<AuthTokenDetails, 'refreshToken' | 'expiresIn'>> {
-    const [accessToken, userToken] = token.split('___');
-    const findPage = (await this.pages(accessToken)).find(
-      (p) => p.id === requiredId
-    );
+    const [accessToken] = token.split('___');
+    const pageId = this.isUnifiedToken(token)
+      ? requiredId
+      : (await this.pages(accessToken)).find((p) => p.id === requiredId)?.pageId;
+    if (!pageId) {
+      throw new NotEnoughScopes(
+        'Meta did not grant access to this Instagram account.'
+      );
+    }
 
-    const information = await this.fetchPageInformation(accessToken, {
+    const information = await this.fetchPageInformation(token, {
       id: requiredId,
-      pageId: findPage?.pageId!,
+      pageId,
     });
 
     return {
@@ -474,8 +494,42 @@ export class InstagramProvider
     };
   }
 
+  private unifiedLoginCredentials() {
+    const { FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, FRONTEND_URL } = process.env;
+    if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !FRONTEND_URL) {
+      const message =
+        'Instagram Unified Login requires FACEBOOK_APP_ID, FACEBOOK_APP_SECRET and FRONTEND_URL.';
+      console.error(message);
+      throw new NotEnoughScopes(message);
+    }
+
+    return {
+      client_id: FACEBOOK_APP_ID,
+      client_secret: FACEBOOK_APP_SECRET,
+      redirect_uri: `${FRONTEND_URL.replace(/\/+$/, '')}/integrations/social/instagram`,
+    };
+  }
+
   async generateAuthUrl() {
     const state = makeSecureId(6);
+    const configId = process.env.INSTAGRAM_CONFIG_ID;
+    if (configId) {
+      const { client_id, redirect_uri } = this.unifiedLoginCredentials();
+      const query = new URLSearchParams({
+        client_id,
+        redirect_uri,
+        state,
+        config_id: configId,
+        response_type: 'code',
+      });
+
+      return {
+        url: `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth?${query}`,
+        codeVerifier: makeSecureId(10),
+        state,
+      };
+    }
+
     return {
       url:
         `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth` +
@@ -494,7 +548,11 @@ export class InstagramProvider
     code: string;
     codeVerifier: string;
     refresh: string;
-  }) {
+  }): Promise<AuthTokenDetails> {
+    if (process.env.INSTAGRAM_CONFIG_ID) {
+      return this.authenticateUnified(params.code, Boolean(params.refresh));
+    }
+
     const getAccessToken = await (
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
@@ -547,9 +605,169 @@ export class InstagramProvider
     };
   }
 
+  private async unifiedGraph(path: string, params: Record<string, string>) {
+    try {
+      const query = new URLSearchParams(params);
+      const response = await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${path}?${query}`,
+        { signal: AbortSignal.timeout(30000) }
+      );
+      if (!response.ok) return null;
+      const body = await response.json();
+      return body?.error ? null : body;
+    } catch {
+      // These requests include credentials. Never forward their raw errors.
+      return null;
+    }
+  }
+
+  private async authenticateUnified(
+    code: string,
+    reconnect: boolean
+  ): Promise<AuthTokenDetails> {
+    const credentials = this.unifiedLoginCredentials();
+    const exchange = await this.unifiedGraph('oauth/access_token', {
+      ...credentials,
+      code,
+    });
+    const token = exchange?.access_token;
+    if (typeof token !== 'string' || !token) {
+      throw new NotEnoughScopes(
+        'Meta did not return an Instagram access token. Check the app credentials and redirect URI.'
+      );
+    }
+
+    const debug = await this.unifiedGraph('debug_token', {
+      input_token: token,
+      access_token: `${credentials.client_id}|${credentials.client_secret}`,
+    });
+    const data = debug?.data;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      data?.is_valid !== true ||
+      data.app_id !== credentials.client_id ||
+      typeof data.user_id !== 'string' ||
+      !data.user_id ||
+      !Number.isInteger(data.expires_at) ||
+      (data.expires_at !== 0 && data.expires_at <= now)
+    ) {
+      throw new NotEnoughScopes(
+        'Meta could not verify the Instagram token or it has expired.'
+      );
+    }
+
+    const scopes: string[] = Array.isArray(data.scopes) ? data.scopes : [];
+    const missingScopes = ['instagram_basic', 'instagram_content_publish'].filter(
+      (scope) => !scopes.includes(scope)
+    );
+    if (missingScopes.length) {
+      throw new NotEnoughScopes(
+        `Missing Instagram permissions: ${missingScopes.join(', ')}`
+      );
+    }
+
+    // Report discovery failures before creating a channel awaiting selection.
+    if (!reconnect) {
+      await this.unifiedAccounts(token);
+    }
+
+    return {
+      id: data.user_id,
+      name: 'Instagram',
+      // Publishing and account-level calls both use the same system user token.
+      accessToken: `${token}___${token}`,
+      refreshToken: token,
+      expiresIn: data.expires_at === 0 ? null : data.expires_at - now,
+      picture: '',
+      username: '',
+    };
+  }
+
+  private isUnifiedToken(token: string) {
+    const [accessToken, userToken] = token.split('___');
+    return Boolean(accessToken && accessToken === userToken);
+  }
+
+  private async unifiedAccounts(token: string) {
+    const accounts = new Map<string, InstagramAccount>();
+    const cursors = new Set<string>();
+    let after: string | undefined;
+    let hasAssignedAccounts = false;
+    do {
+      const result = await this.unifiedGraph('me/assigned_instagram_accounts', {
+        fields: instagramAccountFields,
+        access_token: token,
+        ...(after ? { after } : {}),
+      });
+      if (!Array.isArray(result?.data)) {
+        throw new NotEnoughScopes(
+          'Meta could not list assigned Instagram accounts. Check the business configuration.'
+        );
+      }
+
+      hasAssignedAccounts ||= result.data.length > 0;
+      for (const account of result.data) {
+        if (
+          typeof account?.id === 'string' &&
+          typeof account.username === 'string' &&
+          account.username
+        ) {
+          accounts.set(account.id, account);
+        }
+      }
+      after = result.paging?.next ? result.paging.cursors?.after : undefined;
+      if (result.paging?.next && (!after || cursors.has(after))) {
+        throw new NotEnoughScopes(
+          'Meta returned an invalid Instagram account cursor.'
+        );
+      }
+      if (after) cursors.add(after);
+    } while (after);
+
+    if (!hasAssignedAccounts) {
+      const fallbackIds = new Set(
+        (process.env.INSTAGRAM_FALLBACK_ACCOUNT_IDS || '')
+          .split(',')
+          .map((id) => id.trim())
+      );
+      for (const id of fallbackIds) {
+        if (!/^\d+$/.test(id)) continue;
+        const account = await this.unifiedGraph(id, {
+          fields: instagramAccountFields,
+          access_token: token,
+        });
+        if (
+          account?.id === id &&
+          typeof account.username === 'string' &&
+          account.username
+        ) {
+          accounts.set(id, account);
+        }
+      }
+    }
+
+    if (!accounts.size) {
+      throw new NotEnoughScopes(
+        'No Instagram accounts found. Share a professional account or set INSTAGRAM_FALLBACK_ACCOUNT_IDS.'
+      );
+    }
+
+    return accounts;
+  }
+
   @DashboardFunction()
   async pages(token: string) {
-    const [accessToken, userToken] = token.split('___');
+    const [accessToken] = token.split('___');
+    if (this.isUnifiedToken(token)) {
+      const accounts = await this.unifiedAccounts(accessToken);
+      return Array.from(accounts.values(), (account) => ({
+        id: account.id,
+        pageId: account.id,
+        name: account.name || account.username,
+        picture: { data: { url: account.profile_picture_url || '' } },
+      }));
+    }
+
     const seenPageIds = new Set<string>();
     const allFacebookPages: any[] = [];
 
@@ -635,8 +853,26 @@ export class InstagramProvider
   async fetchPageInformation(
     token: string,
     data: { pageId: string; id: string }
-  ) {
-    const [accessToken, userToken] = token.split('___');
+  ): Promise<FetchPageInformationResult> {
+    const [accessToken] = token.split('___');
+    if (this.isUnifiedToken(token)) {
+      const accounts = await this.unifiedAccounts(accessToken);
+      const account = accounts.get(data.id);
+      if (!account || data.pageId !== account.id) {
+        throw new NotEnoughScopes(
+          'Meta did not grant access to this Instagram account.'
+        );
+      }
+      return {
+        id: account.id,
+        name: account.name || account.username,
+        username: account.username,
+        picture: account.profile_picture_url || '',
+        access_token: token,
+        useLoginExpiration: true,
+      };
+    }
+
     const { access_token, ...all } = await (
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${data.pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`

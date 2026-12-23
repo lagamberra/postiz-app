@@ -86,7 +86,7 @@ export type AuthTokenDetails = {
   error?: string;
   accessToken: string; // The obtained access token
   refreshToken?: string; // The refresh token, if applicable
-  expiresIn?: number; // The duration in seconds for which the access token is valid
+  expiresIn?: number | null; // Seconds until expiry, or null for a token without expiration
   picture?: string;
   username: string;
   additionalSettings?: {
@@ -174,6 +174,7 @@ export type FetchPageInformationResult = {
   access_token: string;
   picture: string;
   username: string;
+  useLoginExpiration?: boolean;
 };
 
 export interface SocialProvider
