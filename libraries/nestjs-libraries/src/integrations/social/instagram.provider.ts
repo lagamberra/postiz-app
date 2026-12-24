@@ -521,10 +521,12 @@ export class InstagramProvider
         state,
         config_id: configId,
         response_type: 'code',
+        override_default_response_type: 'true',
+        display: 'popup',
       });
 
       return {
-        url: `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth?${query}`,
+        url: `https://www.facebook.com/dialog/oauth?${query}`,
         codeVerifier: makeSecureId(10),
         state,
       };
